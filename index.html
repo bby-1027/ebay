@@ -155,7 +155,7 @@ button,input,textarea,select,.review-note textarea{background:#f8faf3}.toolbar,t
 // Connection settings are copied from the inspected deployment by build.py.
 const WORKER_URL = 'https://scraper-proxy.1172743763.workers.dev';
 const TOKEN = 'ebay1031';
-const BUILD = '2026-11-26-review-lazy-42';
+const BUILD = '2026-11-30-copy-spec-43';
 const PROHIBITION_REVIEW_VERSION=4;
 const MISSING_SOURCE_NOTICE='AI 审核结果缺少能对应到商品原文的证据';
 const AUDIT_CONCURRENCY = 1;
@@ -593,7 +593,7 @@ function reviewFailureText(i,issue=systemIssue(i)){
  if(kind==='collection')return reviewChinese(issue.message,'本次商品资料未取得或与导入商品不一致');
  if(kind==='audit_lookup')return '原审核结果尚未确认，请先查询原任务';
  if(kind==='binding')return '审核记录与本次商品资料无法对应';
- if(kind==='copy')return '人工通过已保存，文案处理失败';
+ if(kind==='copy')return '人工已通过，文案待处理：'+reviewChinese(issue.message,'请重新准备文案');
  if(kind==='audit_refresh')return '审核版本或对应资料已变化，需要重新审核';
  const areaNames={prohibited:'禁售',ip:'侵权',safety:'安全',conditions:'销售条件',consistency:'商品资料一致性'},sellerNames={materials:'上架材料',after_sales:'经营及售后',scope:'实际用途'},hazardNames={battery:'电池',liquid:'液体',chemical:'化学制剂',cosmetic:'人体涂抹制剂',adhesive:'胶粘剂',powder:'粉末'};
  const sections=[],list=value=>Array.isArray(value)?value:[];
@@ -644,6 +644,8 @@ function rejectedProduct(i){
 function primaryReviewProblems(i){
  const source=sourceAvailability(i),collection=savedCollectionProblem(i),state=reviewState(i);
  if(rejectedProduct(i))return [{kind:'rejected',title:'已淘汰',text:currentDecisionReason(i)}];
+ const issue=systemIssue(i);
+ if(manualPassCurrent(i)&&issue?.kind==='copy')return [{kind:'copy',title:'人工已通过，文案待处理',text:issue.message+'。人工结论已保留，请点击“重新准备文案”。'}];
  if(existingManual(i)||i.reviewStatus==='similar')return [];
  if(collection||['error','sync_error'].includes(i.collectStatus))return [{kind:'system',title:'商品采集资料需要重新核对',text:collection?.reason||i.reason}];
  const rows=state.stages.filter(x=>!x.done).map(x=>({kind:'pending',title:x.label+'尚未完成',text:''}));
@@ -657,7 +659,7 @@ function renderPrimaryReview(i){
  const state=reviewState(i),rows=primaryReviewProblems(i),final=existingManual(i)||['excluded','not_selected','skipped','similar'].includes(i.reviewStatus);
  const rejected=rejectedProduct(i);
  const completed=state.all&&!rejected&&rows.length===0&&!systemIssue(i);
- el.hidden=!!final&&!rejected;el.className='review-primary'+(completed?' review-completed':'');
+ el.hidden=!!final&&!rejected&&!rows.length;el.className='review-primary'+(completed?' review-completed':'');
  el.innerHTML=(completed?'<strong>本轮自动审核已完成，待人工核验</strong>':'')+rows.map(r=>'<div class="primary-problem"><strong>'+esc(r.title)+'</strong>'+(r.text?'<span>'+esc(r.text)+'</span>':'')+'</div>').join('');
 }
 function plainSourceOverview(i){
@@ -998,6 +1000,7 @@ function stage(b) {
  if(b.runStatus==='paused')return app.activeId===b.id&&app.processing?'正在暂停':'已暂停';
  if((app.activeId===b.id&&(app.processing||app.starting))||b.items.some(i=>['审核中','处理中'].includes(itemStatus(i,b)[0])))return '处理中';
  if(b.items.some(i=>itemStatus(i,b)[0]==='系统异常'))return '待补审';
+ if(b.items.some(i=>itemStatus(i,b)[0]==='文案待处理'))return '文案待处理';
  if(b.items.some(i=>itemStatus(i,b)[0]==='待人工'))return '待人工';
  return '未开始';
 }
@@ -1020,7 +1023,7 @@ function briefProgress(b,{compact=false}={}){const c=counts(b);
   return `自动处理已结束 · 有效资料 ${c.collected-c.screened}/${c.total} · 采集失败 ${b.items.filter(i=>i.collectStatus==='error').length} · 资料不足 ${c.screened}`+notes;}
 function statusSummary(b){
  if(b._lazy)return b._overview?.progress||(b._overviewError?'摘要暂未接回，请刷新或打开明细核对':'正在读取本批摘要…');
- const labels=['待处理','审核中','处理中','可导出','淘汰','已找同款','系统异常','待人工'];
+ const labels=['待处理','审核中','处理中','可导出','淘汰','已找同款','系统异常','文案待处理','待人工'];
  const totals=Object.fromEntries(labels.map(label=>[label,0]));
  b.items.forEach(i=>totals[itemStatus(i,b)[0]]++);
  return '总计 '+b.items.length+' 条'+labels.filter(label=>totals[label]).map(label=>' | '+label+' '+totals[label]+' 条').join('');
@@ -1057,7 +1060,9 @@ function itemStatus(i,b){
  if(i.reviewStatus==='auditing')return ['审核中','run'];
  if(i.collectStatus==='collecting')return ['处理中','run'];
  if(m?.decision==='passed'){
-   if(systemIssue(i))return ['系统异常','error'];
+   const issue=systemIssue(i);
+   if(issue?.kind==='copy')return ['文案待处理','warn'];
+   if(issue)return ['系统异常','error'];
    if(exportCheck(i).ok)return ['可导出','pass'];
    if(!sourceAvailability(i).ok)return ['待人工','warn'];
    return ['处理中','run'];
@@ -1336,7 +1341,7 @@ function renderHome() {
   $('prevBatchPage').disabled=window.index===0;$('nextBatchPage').disabled=window.index===window.pages-1;
   const rowsHTML=window.rows.map(b=>{
     const c=counts(b),paused=b.runStatus==='paused',label=badgeText(b);return `<tr><td>${batchManagementCell(b)}<strong>${esc(b.name)}</strong><br><small>${esc(new Date(b.createdAt).toLocaleString())}</small></td><td>${b._lazy&&!b._overview?'—':c.total}</td>
-      <td title="${esc(collectionFailureSummary(b))}">${badge(label,label==='已完成'?'pass':paused?'err':c.verify?'warn':app.processing&&app.activeId===b.id?'run':'gray')}</td>
+      <td title="${esc(collectionFailureSummary(b))}">${badge(label,label==='已完成'?'pass':paused?'err':c.verify||label==='文案待处理'||label==='待补审'?'warn':app.processing&&app.activeId===b.id?'run':'gray')}</td>
       <td class="home-progress">${esc(statusSummary(b))}</td><td>${b._lazy&&!b._overview?'—':c.exportable}</td>
       <td class="row-actions"><button class="linkbtn" data-action="enter" data-bid="${esc(b.id)}">明细</button>
       <button class="linkbtn" data-action="export" data-bid="${esc(b.id)}" title="${esc(exportReason(b))}" ${c.exportable?'':'disabled'}>导出${c.exportable?'('+c.exportable+')':''}</button>${batchManagementDelete(b)}</td></tr>`;
@@ -1348,7 +1353,7 @@ function searchTerms(v){return text(v).trim().toLowerCase().split(/[\s,;，；�
 function filtered(b) {const terms=searchTerms(app.searchQuery);return b.items.filter(i=>{
  if(terms.length&&!terms.some(q=>`${i.asin} ${i.collected?.title||''}`.toLowerCase().includes(q)))return false;
  const selected=app.filterStatus,status=itemStatus(i,b)[0];
- return selected==='all'||selected==='manual'&&['待人工','系统异常'].includes(status)
+ return selected==='all'||selected==='manual'&&['待人工','系统异常','文案待处理'].includes(status)
  ||status===({ready:'可导出',rejected:'淘汰',similar:'已找同款'}[selected]);
 });}
 function renderItems() {
@@ -1844,7 +1849,12 @@ function stripBrandLabelLines(value,brand=''){
   const knownBrand=name&&!/[\r\n]/.test(name)?'(?:'+escapeRegExp(name)+'[ \\t]*)?':'';
   return text(value).replace(new RegExp('^[ \\t]*(?:brand|品牌)[ \\t]*[:：][ \\t]*'+knownBrand+'(?:\\r?\\n|$)','gim'),'');
 }
-function factTokens(s) {return [...text(s).replace(/https?:\/\/\S+/g,'').matchAll(/\d+(?:\.\d+)?\s*(?:mm|cm|kg|lbs?|oz|inches|inch|ml|volts?|watts?|pcs?|pieces|ft|"|%|°C)\b/gi)].map(x=>x[0].toLowerCase()).sort();}
+function normalizedSpecificationSpacing(value){
+  // Compare the same decimal formatting on both sides. Do not join across lines,
+  // remove digits, change units or rewrite the collected source record.
+  return text(value).replace(/(\d)[ \t]+\.(?=\d)/g,'$1.');
+}
+function factTokens(s) {return [...normalizedSpecificationSpacing(s).replace(/https?:\/\/\S+/g,'').matchAll(/\d+(?:\.\d+)?\s*(?:mm|cm|kg|lbs?|oz|inches|inch|ml|volts?|watts?|pcs?|pieces|ft|"|%|°C)\b/gi)].map(x=>x[0].toLowerCase()).sort();}
 function brandFactAmbiguous(brand,f={}){
   const b=text(brand).trim().toLowerCase(),raw=f._raw?.data||f._raw?.product||f._raw?.item||f._raw||{};
   let found=false;
@@ -1861,7 +1871,7 @@ function prepareCopy(f, brand) {
   const clean = v => tidySpacing(stripBrandLabelLines(stripBareBrand(cleanText(v), brand),brand));
   const copy={title:clean(f.title),bullets:clean(f.bullets),description:clean(f.description)};
   if(!copy.title)throw new Error('清理后标题为空，需要人工确认');
-  if(JSON.stringify(factTokens([f.title,f.bullets,f.description].join('\n')))!==JSON.stringify(factTokens(Object.values(copy).join('\n'))))throw new Error('清理可能删除规格数据，已阻止导出');
+  if(JSON.stringify(factTokens([f.title,f.bullets,f.description].join('\n')))!==JSON.stringify(factTokens(Object.values(copy).join('\n'))))throw new Error('文案与原资料的规格数值不一致，已暂停导出；请核对尺寸、数量或单位');
   if(/\b(?:Amazon['’]s Choice|Fulfilled by Amazon|FREE Prime Shipping)\b/i.test(Object.values(copy).join('\n')))throw new Error('仍有来源促销内容，需核验');
   return copy;
 }
@@ -2404,8 +2414,10 @@ function auditNextStep(issue){
   return '由系统针对具体失败原因补审；已有分析且存在可核实的问题时转待人工。';
 }
 function auditRecordPanel(i){
-  return '<details class="advanced" data-audit-record="'+esc(i.itemId)+'" data-batch-id="'+esc(app.currentBatchId)+'"><summary>查看审核异常详情</summary>'
-    +'<div class="audit-record-content"><p class="muted">展开后读取失败原因，不重新提交审核。</p></div></details>';
+  const issue=systemIssue(i),copy=manualPassCurrent(i)&&issue?.kind==='copy';
+  const current=copy?'<details><summary>查看文案处理详情</summary><div class="review-evidence"><p><strong>人工已通过，文案待处理</strong></p><p>'+esc(issue.message)+'</p><p>本次失败发生在导出文案准备环节，人工通过仍有效。修复后点击“重新准备文案”，无需重新审核。</p></div></details>':'';
+  return current+'<details class="advanced" data-audit-record="'+esc(i.itemId)+'" data-batch-id="'+esc(app.currentBatchId)+'"><summary>'+(copy?'查看原AI审核记录（历史）':'查看审核异常详情')+'</summary>'
+    +'<div class="audit-record-content"><p class="muted">展开后读取原审核记录，不重新提交审核。</p></div></details>';
 }
 
 async function loadAuditRecordPanel(panel){
@@ -2455,7 +2467,7 @@ function renderDetailFooter(i){
 
 function detailMatches(i,b,filter=app.filterStatus){
  const status=itemStatus(i,b)[0];
- return filter==='all'||filter==='manual'&&['待人工','系统异常'].includes(status)||status===({ready:'可导出',rejected:'淘汰',similar:'已找同款'}[filter]);
+ return filter==='all'||filter==='manual'&&['待人工','系统异常','文案待处理'].includes(status)||status===({ready:'可导出',rejected:'淘汰',similar:'已找同款'}[filter]);
 }
 function openDetail(iid,{preserveNavigation=false}={}){
  const b=batch(),i=b?.items.find(x=>x.itemId===iid);if(!i)return false;
