@@ -157,7 +157,7 @@ button,input,textarea,select,.review-note textarea{background:#f8faf3}.toolbar,t
 // Connection settings are copied from the inspected deployment by build.py.
 const WORKER_URL = 'https://scraper-proxy.1172743763.workers.dev';
 const TOKEN = 'ebay1031';
-const BUILD = '2026-12-03-batch-delete-45';
+const BUILD = '2026-12-03-light-delete-46';
 const PROHIBITION_REVIEW_VERSION=4;
 const MISSING_SOURCE_NOTICE='AI 审核结果缺少能对应到商品原文的证据';
 const AUDIT_CONCURRENCY = 1;
@@ -2809,7 +2809,7 @@ function applyAdminData(data){
 async function requireAdminBackend(){
   if(batchAdmin.backendReady)return true;
   const info=await api('/api/workbench_info');
-  if(info.batch_admin_contract!==2||info.batch_delete_contract!==3)throw new Error('请先更新本次worker.js，后台尚未支持批次管理');
+  if(info.batch_admin_contract!==2||info.batch_delete_contract!==4)throw new Error('请先更新本次worker.js，后台尚未支持批次管理');
   batchAdmin.backendReady=true;return true;
 }
 async function openBatchAdmin(action,ids=[]){
@@ -2952,8 +2952,36 @@ async function submitBatchDelete(){
  }
 }
 
+async function submitBatchRestore(){
+ if(batchAdmin.busy)return;
+ const password=$('batchAdminPassword').value;if(!password){$('batchAdminError').textContent='请输入管理员密码';return;}
+ batchAdmin.busy=true;app.adminBusy=true;$('batchAdminConfirm').disabled=true;
+ const ids=[...batchAdmin.ids],operationId=batchAdmin.operationId;
+ if(batchAdmin.restoreProgress?.operationId!==operationId)batchAdmin.restoreProgress={operationId,done:[]};
+ const progress=batchAdmin.restoreProgress;
+ try{
+  await app.writeTail.catch(()=>{});if(app.stopping)throw Error('上次保存尚未确认，请先核对保存结果');
+  if(!navigator.locks)throw Error('请使用新版Chrome');
+  await navigator.locks.request('ebay-workbench-processing-v1',{ifAvailable:true},async lock=>{
+   if(!lock)throw Error('另一页面正在处理，请先暂停');
+   for(let n=0;n<ids.length;n++){
+    const id=ids[n];if(progress.done.includes(id))continue;
+    $('batchAdminError').textContent=`正在恢复第 ${n+1}/${ids.length} 个批次…`;
+    const current=await api('/api/data_version');
+    const response=await api('/api/admin/batches/restore',{method:'POST',body:{password,ids:[id],operationId:operationId+'_'+n,version:current.version},timeout:60000});
+    if(!response.success)throw Error(response.detail||'恢复结果尚未确认');
+    applyAdminData(response.data);progress.done.push(id);app.lastWrite=Date.now();
+    batchAdmin.trashEntries=batchAdmin.trashEntries.filter(e=>e.id!==id);
+   }
+   batchAdmin.trashSelected.clear();renderBatchTrash();$('batchAdminDialog').close();toast(`已恢复 ${ids.length} 个批次，保持暂停`);
+  });
+ }catch(error){$('batchAdminError').textContent=`已恢复 ${progress.done.length}/${ids.length} 个批次，后续已停止：${error.message}。可核对后继续原操作。`;}
+ finally{$('batchAdminPassword').value='';batchAdmin.busy=false;app.adminBusy=false;$('batchAdminConfirm').disabled=false;render();}
+}
+
 async function submitBatchAdmin(){
  if(batchAdmin.action==='delete')return submitBatchDelete();
+ if(batchAdmin.action==='restore')return submitBatchRestore();
  if(batchAdmin.busy)return;
  const password=$('batchAdminPassword').value;if(!password){$('batchAdminError').textContent='请输入管理员密码';return;}
  batchAdmin.busy=true;app.adminBusy=true;$('batchAdminConfirm').disabled=true;$('batchAdminError').textContent='';
