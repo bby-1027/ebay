@@ -1354,7 +1354,7 @@ async function refreshRetentionStatus(force=false){
   const bytes=d.capacity?.bytes,mb=typeof bytes==='number'?bytes/1048576:null;
   const status=$('retentionStorage');
   status.textContent=(mb!==null&&mb>=400?'存储空间已使用约 '+mb.toFixed(0)+' MB，请及时处理待审批次；接近上限时将暂停新批次导入。':'')
-   +(!d.lastMaintenanceAt?' 自动清理尚未运行，请先在后台配置每小时定时触发。':Date.now()-d.lastMaintenanceAt>3*3600000?' 自动清理超过3小时未运行，请检查后台定时触发。':'');
+   +(!d.lastMaintenanceAt?' 尚未收到自动清理成功记录。已设置每5分钟触发的，请等待首次执行后点击“刷新状态”；持续未更新请检查Worker运行日志。':Date.now()-d.lastMaintenanceAt>3*3600000?' 最近一次清理成功时间：'+new Date(d.lastMaintenanceAt).toLocaleString()+'；超过3小时未更新，请检查后台运行日志。':' 自动清理已运行，最近成功时间：'+new Date(d.lastMaintenanceAt).toLocaleString());
   if(app.view==='home')renderHome();
  }catch{ $('retentionStorage').textContent='暂未读取到自动清理状态，原批次继续保留。'; }
  finally{app.retentionReading=false;}
@@ -2988,7 +2988,7 @@ async function init() {
   initBatchAdmin();
   try{exportPrefs={...exportPrefs,...JSON.parse(localStorage.getItem('ebay_export_prefs')||'{}')};}catch{}
   syncSettingsControls();
-  $('backHomeBtn').onclick=returnHome;$('refreshState').onclick=()=>{for(const b of app.batches)delete b._overviewError;render();fail(loadWorkbench());};
+  $('backHomeBtn').onclick=returnHome;$('refreshState').onclick=()=>{app.retentionReadAt=0;for(const b of app.batches)delete b._overviewError;render();fail(loadWorkbench());};
   $('connectionRetry').onclick=()=>fail(loadWorkbench());
   $('btnSettings').onclick=openSettings;$('settingsSave').onclick=saveSettings;
   $('settingsConfirmSave').onclick=saveSettings;$('settingsDiscard').onclick=discardSettings;$('settingsContinue').onclick=()=>$('settingsConfirmDialog').close();
