@@ -122,7 +122,7 @@ button,input,textarea,select,.review-note textarea{background:#f8faf3}.toolbar,t
 <main>
 <section id="homeView">
   <div class="batch-heading"><h2>批次列表</h2><div class="right"><button id="batchManageBtn">批次管理</button><button id="refreshState">刷新状态</button><button id="importBtn" class="primary">＋ 导入新批次</button></div></div>
-<div id="batchManageBar" class="batch-manage-bar" hidden><div><button id="selectAllBatches" class="linkbtn">全选可删除批次</button><button id="clearBatchSelection" class="linkbtn">取消选择</button><span id="batchSelectedCount"></span></div><div><button id="deleteSelectedBatches" class="danger-button" disabled>删除已选批次</button><button id="openBatchTrash">回收站</button></div></div>
+<div id="batchManageBar" class="batch-manage-bar" hidden><div><button id="selectAllBatches" class="linkbtn">全选本页可删除批次</button><button id="clearBatchSelection" class="linkbtn">取消选择</button><span id="batchSelectedCount"></span></div><div><button id="deleteSelectedBatches" class="danger-button" disabled>删除已选批次</button><button id="openBatchTrash">回收站</button></div></div>
   <p class="muted">已完成批次保留7天，符合清理条件后永久删除；需要长期保留，请标记“保留”。</p>
   <p class="muted" id="retentionStorage" role="status"></p>
   <div class="card"><div class="tablewrap"><table><thead><tr><th>批次名称 / 导入时间</th><th>商品数</th><th>状态</th><th>进度</th><th>可导出</th><th>操作</th></tr></thead><tbody id="batchRows"><tr><td colspan="6">正在读取已保存批次…</td></tr></tbody></table></div></div>
@@ -157,7 +157,7 @@ button,input,textarea,select,.review-note textarea{background:#f8faf3}.toolbar,t
 // Connection settings are copied from the inspected deployment by build.py.
 const WORKER_URL = 'https://scraper-proxy.1172743763.workers.dev';
 const TOKEN = 'ebay1031';
-const BUILD = '2026-12-03-retention-44';
+const BUILD = '2026-12-03-batch-delete-45';
 const PROHIBITION_REVIEW_VERSION=4;
 const MISSING_SOURCE_NOTICE='AI 审核结果缺少能对应到商品原文的证据';
 const AUDIT_CONCURRENCY = 1;
@@ -2784,7 +2784,8 @@ async function confirmImport(){
 
 const batchAdmin={mode:false,selected:new Set(),trashSelected:new Set(),trashEntries:[],action:null,ids:[],operationId:null,busy:false,backendReady:false};
 function batchAdminSelection(){
-  batchAdmin.selected=new Set([...batchAdmin.selected].filter(id=>app.batches.some(b=>b.id===id)));
+  const visible=new Set(batchPageWindow(app.batches,app.batchPage).rows.filter(b=>b.runStatus!=='running').map(b=>b.id));
+  batchAdmin.selected=new Set([...batchAdmin.selected].filter(id=>visible.has(id)));
   $('batchManageBar').hidden=!batchAdmin.mode;
   $('batchManageBtn').textContent=batchAdmin.mode?'← 退出批次管理':'批次管理';
   $('batchManageBtn').className=batchAdmin.mode?'primary batch-manage-exit':'';
@@ -2808,7 +2809,7 @@ function applyAdminData(data){
 async function requireAdminBackend(){
   if(batchAdmin.backendReady)return true;
   const info=await api('/api/workbench_info');
-  if(info.batch_admin_contract!==2)throw new Error('请先更新本次worker.js，后台尚未支持批次管理');
+  if(info.batch_admin_contract!==2||info.batch_delete_contract!==3)throw new Error('请先更新本次worker.js，后台尚未支持批次管理');
   batchAdmin.backendReady=true;return true;
 }
 async function openBatchAdmin(action,ids=[]){
@@ -2826,17 +2827,18 @@ async function openBatchAdmin(action,ids=[]){
     if(running.length)return toast('选中批次仍在运行，请先暂停后再删除');
   }
   const pending=action==='delete'?pendingAdminDelete():null;
-  if(pending){ids=[...pending.ids];batchAdmin.operationId=pending.operationId;}else batchAdmin.operationId=uid();
+  if(pending){batchAdmin.operationId=pending.operationId;}else batchAdmin.operationId=uid();
   batchAdmin.action=action;batchAdmin.ids=[...ids];
   const selected=action==='delete'?ids.map(id=>batch(id)).filter(Boolean):batchAdmin.trashEntries.filter(x=>ids.includes(x.id));
-  const count=selected.reduce((sum,b)=>sum+(b.items?.length||b.itemCount||0),0);
+  const totals=selected.map(b=>b._lazy?(b._overview?.counts?.total??b.itemCount??null):(b.items?.length??b.itemCount??null));
+  const count=totals.every(n=>Number.isFinite(n))?totals.reduce((a,n)=>a+n,0):null;
   $('batchAdminTitle').textContent=action==='list'?'打开回收站':action==='delete'?(pending?'核对上次删除结果':'确认删除批次'):'确认恢复批次';
-  $('batchAdminSummary').textContent=action==='list'?'输入管理员密码查看回收站内可恢复的批次。':`选中 ${selected.length} 个批次，共 ${count} 个商品。`;
+  $('batchAdminSummary').textContent=action==='list'?'输入管理员密码查看回收站内可恢复的批次。':`选中 ${selected.length} 个批次，${count===null?'商品数量待核实':'共 '+count+' 个商品'}。`;
   $('batchAdminNames').innerHTML=selected.map(b=>`<li>${esc(b.name||'未命名批次')}</li>`).join('');
   $('batchAdminNotice').textContent=action==='delete'?'删除后进入回收站，保留3天，到期后永久删除，无法恢复。不会删除采集网站源记录或政策。':action==='restore'?'恢复原资料和结果，批次保持暂停，不会自动开始采集或审核。':'新删除批次保留3天，过期永久删除；旧回收站记录沿用原到期时间。查看与恢复均需管理员密码。';
   $('batchAdminPassword').value='';$('batchAdminError').textContent='';$('batchAdminConfirm').disabled=false;
   $('batchAdminConfirm').textContent=action==='list'?'打开回收站':action==='delete'?(pending?'核对并重试原删除':'删除并保留3天'):'确认恢复';
-  if(pending)$('batchAdminSummary').textContent='上次删除 '+ids.length+' 个批次的结果尚未确认。本次先核对原结果，未完成时只沿用原操作编号重试。';
+  if(pending)$('batchAdminSummary').textContent+=' 将先核对上次删除结果；不会继续删除本次未选择的其他批次。';
   $('batchAdminDialog').showModal();$('batchAdminPassword').focus();
   }finally{batchAdmin.opening=false;}
 }
@@ -2880,7 +2882,78 @@ async function recoverAdminDelete(password,operation){
  }
  return {found:false,error:lastError};
 }
+// One batch per request, with stable child operation IDs and resumable progress.
+async function submitBatchDelete(){
+ if(batchAdmin.busy)return;
+ const password=$('batchAdminPassword').value;if(!password){$('batchAdminError').textContent='请输入管理员密码';return;}
+ batchAdmin.busy=true;app.adminBusy=true;$('batchAdminConfirm').disabled=true;$('batchAdminError').textContent='';
+ let operation=pendingAdminDelete()||{action:'delete',ids:[...batchAdmin.ids],operationId:batchAdmin.operationId,completedIds:[],split:true};
+ try{
+  await app.writeTail.catch(()=>{});if(app.stopping)throw Error('上次保存尚未确认，请先核对保存结果');
+  if(!navigator.locks)throw Error('请使用支持处理窗口保护的新版Chrome');
+  await navigator.locks.request('ebay-workbench-processing-v1',{ifAvailable:true},async lock=>{
+   if(!lock)throw Error('另一页面正在处理，请先暂停后再删除');
+   // A previous version may already have submitted one multi-batch request.
+   // Confirm its receipt before switching to split requests. Never silently broaden its scope.
+   if(!operation.split){
+    const original=await recoverAdminDelete(password,operation);
+    if(original.found){applyAdminDeleteAck(original,operation);$('batchAdminDialog').close();toast('原删除已完成，已核对并更新列表');return;}
+    if(original.error)throw original.error;
+    operation={action:'delete',ids:[...batchAdmin.ids],operationId:uid(),split:true,completedIds:[]};
+   }
+   const requested=[...batchAdmin.ids].filter(id=>!operation.completedIds?.includes(id));
+   const remaining=operation.ids.filter(id=>!operation.completedIds?.includes(id));
+   if(remaining.length!==requested.length||remaining.some(id=>!requested.includes(id))){
+    if(operation.currentIndex!=null){
+     const id=operation.ids[operation.currentIndex],child={action:'delete',ids:[id],operationId:operation.operationId+'_'+operation.currentIndex};
+     const receipt=await recoverAdminDelete(password,child);if(receipt.error)throw receipt.error;
+     if(receipt.found){applyAdminDeleteAck(receipt,child);const at=requested.indexOf(id);if(at>=0)requested.splice(at,1);}
+    }
+    operation={action:'delete',ids:requested,operationId:uid(),split:true,completedIds:[]};
+   }
+   keepPendingAdminDelete(operation);
+   for(let index=0;index<operation.ids.length;index++){
+    const id=operation.ids[index];if(operation.completedIds?.includes(id))continue;
+    const child={action:'delete',ids:[id],operationId:operation.operationId+'_'+index};
+    $('batchAdminError').textContent=`正在处理第 ${index+1}/${operation.ids.length} 个批次；每个批次单独核对并保存删除结果。`;
+    let response;
+    if(operation.currentIndex===index){
+     const receipt=await recoverAdminDelete(password,child);if(receipt.error)throw receipt.error;if(receipt.found)response=receipt;
+    }
+    if(!response){
+     operation.currentIndex=index;keepPendingAdminDelete(operation);
+     for(let attempt=0;attempt<3;attempt++){
+      const current=await api('/api/data_version');child.version=current.version;
+      try{response=await api('/api/admin/batches/delete',{method:'POST',body:{password,...child},timeout:60000});break;}
+      catch(error){
+       // Original receipt is authoritative if the response was lost after commit.
+       const receipt=await recoverAdminDelete(password,child);
+       if(receipt.found){response=receipt;break;}
+       if(error.status===409&&!receipt.error&&attempt<2)continue;
+       throw error;
+      }
+     }
+    }
+    if(!validAdminDeleteAck(response,child))throw Error('删除回执与本批不对应，已停止后续删除');
+    // applyAdminDeleteAck clears pending storage; immediately replace with the parent progress.
+    applyAdminDeleteAck(response,child);
+    operation.completedIds=[...(operation.completedIds||[]),id];delete operation.currentIndex;
+    keepPendingAdminDelete(operation);
+   }
+   keepPendingAdminDelete(null);batchAdmin.selected.clear();$('batchAdminDialog').close();
+   toast(`已删除 ${operation.ids.length} 个批次，回收站保留3天`);
+  });
+ }catch(error){
+  const done=operation.completedIds?.length||0;
+  $('batchAdminError').textContent=`已完成 ${done}/${operation.ids.length} 个批次。后续已停止：${error.message}。重新输入密码可核对并继续原操作，不会重复删除已完成批次。`;
+  $('batchAdminConfirm').textContent='核对并继续删除';
+ }finally{
+  $('batchAdminPassword').value='';batchAdmin.busy=false;app.adminBusy=false;$('batchAdminConfirm').disabled=false;if(app.view==='home')renderHome();
+ }
+}
+
 async function submitBatchAdmin(){
+ if(batchAdmin.action==='delete')return submitBatchDelete();
  if(batchAdmin.busy)return;
  const password=$('batchAdminPassword').value;if(!password){$('batchAdminError').textContent='请输入管理员密码';return;}
  batchAdmin.busy=true;app.adminBusy=true;$('batchAdminConfirm').disabled=true;$('batchAdminError').textContent='';
@@ -2935,7 +3008,7 @@ async function submitBatchAdmin(){
 }
 function initBatchAdmin(){
   $('batchManageBtn').onclick=toggleBatchManagement;
-  $('selectAllBatches').onclick=()=>{batchAdmin.selected=new Set(app.batches.filter(b=>b.runStatus!=='running').map(b=>b.id));renderHome();};
+  $('selectAllBatches').onclick=()=>{batchAdmin.selected=new Set(batchPageWindow(app.batches,app.batchPage).rows.filter(b=>b.runStatus!=='running').map(b=>b.id));renderHome();};
   $('clearBatchSelection').onclick=()=>{batchAdmin.selected.clear();renderHome();};
   $('deleteSelectedBatches').onclick=()=>fail(openBatchAdmin('delete',[...batchAdmin.selected]));
   $('openBatchTrash').onclick=()=>fail(openBatchAdmin('list'));
