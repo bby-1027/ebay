@@ -157,7 +157,7 @@ button,input,textarea,select,.review-note textarea{background:#f8faf3}.toolbar,t
 // Connection settings are copied from the inspected deployment by build.py.
 const WORKER_URL = 'https://scraper-proxy.1172743763.workers.dev';
 const TOKEN = 'ebay1031';
-const BUILD = '2026-12-03-light-delete-46';
+const BUILD = '2026-12-04-scope-sync-47';
 const PROHIBITION_REVIEW_VERSION=4;
 const MISSING_SOURCE_NOTICE='AI 审核结果缺少能对应到商品原文的证据';
 const AUDIT_CONCURRENCY = 1;
@@ -350,7 +350,7 @@ async function maintainConnection(force=false){
     return;
   }
   if(navigator.onLine===false||app.processing||app.starting||app.fetching||app.saving
-    ||app.detailBusy||app.adminBusy||detailDirty||document.querySelector('dialog[open]'))return;
+    ||app.detailBusy||app.adminBusy||detailDirty||(document.querySelector('dialog[open]')&&!app.pendingSave))return;
   if(force){app.nextReadRetryAt=0;app.nextRecoveryAt=0;}
   if(app.resumeAfterSave)return recoverInterruptedSave();
   if(!app.stopping&&!app.pendingSave&&!app.readError&&app.readAt&&(app.nextQueuedStartAt||0)<=Date.now()){
@@ -708,7 +708,7 @@ async function saveHumanBan(b,i){
  const draft=JSON.parse(JSON.stringify(i));archive(draft);draft.manualProhibition=review;
  draft.decisionRevision=(i.decisionRevision||0)+1;draft.manualDecision=null;draft.reviewStatus='verify';draft.reason='禁售已由人工核验；货源尚不符合要求';invalidate(draft);
  app.detailBusy=true;renderDetailFooter(i);for(const id of ['manualBanConfirmed','manualBanNote','humanBanSave'])$(id).disabled=true;
- app.pendingHumanDecision={batchId:b.id,item:draft,dataRevision:i.dataRevision||0,decisionRevision:i.decisionRevision||0};
+ app.pendingHumanDecision={batchId:b.id,item:draft,advance,navigationIds:priorIds,navigationIndex:priorIndex,navigationFilter:app.detailNav?.filter||'all',dataRevision:i.dataRevision||0,decisionRevision:i.decisionRevision||0};
  try{await saveData(b,{draftItem:draft});Object.assign(i,draft);delete app.pendingHumanDecision;detailDirty=false;$('humanBanDialog').close();app.detailBusy=false;openDetail(i.itemId,{preserveNavigation:true});}
  catch(error){if(!app.pendingSave)delete app.pendingHumanDecision;throw error;}
  finally{app.detailBusy=false;for(const id of ['manualBanConfirmed','manualBanNote','humanBanSave'])$(id).disabled=false;render();if($('detailDialog').open)renderDetailFooter(itemOf(b.id,i.itemId));}
@@ -1158,12 +1158,12 @@ async function fetchData({automatic=false}={}) {
   if (!automatic) { $('refreshState').disabled=true;$('refreshState').textContent='刷新中…'; }
   renderConnectionState();
   try {
-    if(!app.readAt){const info=await api('/api/workbench_info');if(info.lazy_contract!==1||info.audit_max_calls!==3||info.build!==BUILD)throw Error('前后端文件未配套，请先部署本次 worker.js，再替换 index.html；现有批次保留。');}
+    if(!app.readAt){const info=await api('/api/workbench_info');if(info.save_rebase_contract!==1||info.lazy_contract!==1||info.audit_max_calls!==3||info.build!==BUILD)throw Error('前后端文件未配套，请先部署本次 worker.js，再替换 index.html；现有批次保留。');}
     if(app.pendingSave?.operationId&&app.dataContract===2){
       try{
         const pending=app.pendingSave,receipt=await recoverSaveReceipt(pending);
         rememberSavedPayload(pending);app.pendingSave=null;app.serverVersion=receipt.version;
-        if(receipt.current_version!=null&&receipt.current_version!==receipt.version){const e=new Error('保存已完成，但其他页面又修改了记录，请刷新核对');e.status=409;throw e;}
+        if(receipt.rebased||receipt.current_version!=null&&receipt.current_version!==receipt.version)await refreshRebasedBatch(pending);
         app.stopping=false;app.readAt=now();readConnectionSucceeded();render();return;
       }catch(error){
         if(error.status!==409||automatic)throw error;
@@ -1171,7 +1171,7 @@ async function fetchData({automatic=false}={}) {
         app.pendingSave=null;app.resumeAfterSave=null;
       }
     }
-    if(app.dataContract===2&&app.readAt&&!app.pendingSave&&!app.stopping){
+    if(app.dataContract===2&&app.readAt&&!app.pendingSave&&!app.stopping&&!app.forceManifestRefresh){
       const current=await api('/api/data_version');
       if(app.saving||app.processing||app.detailBusy||readEpoch!==(app.saveEpoch||0))return;
         if(current.version===app.serverVersion){app.readAt=now();readConnectionSucceeded();renderConnectionState();return;}
@@ -1198,7 +1198,7 @@ async function fetchData({automatic=false}={}) {
     if(app.saving||app.processing||app.detailBusy||readEpoch!==(app.saveEpoch||0))return;
     if(Number(d.version||0)<Number(app.serverVersion||0)){toast('云端状态正在同步，请稍后刷新');return;} app.batches=Array.isArray(d.batches)?d.batches:[];app.serverVersion=d.version??0;
     app.batches.forEach(b=>{b.items=b.items||[];b.items.forEach(i=>{if(i.dataRevision==null&&i.auditRevision==null&&i.copyRevision==null)i.legacyUnversioned=true;i.dataRevision=i.dataRevision||0;});});
-    app.storage=d.storage;app.dataContract=d.data_contract||0;rememberSavedPayload({batches:app.batches});app.readAt=now();app.stopping=false;app.batches.filter(b=>!b._lazy).forEach(repairCompletedQueuePause);readConnectionSucceeded();render();
+    app.forceManifestRefresh=false;app.storage=d.storage;app.dataContract=d.data_contract||0;rememberSavedPayload({batches:app.batches});app.readAt=now();app.stopping=false;app.batches.filter(b=>!b._lazy).forEach(repairCompletedQueuePause);readConnectionSucceeded();render();
   } catch(error) {
     readConnectionFailed(error);
     if(!app.readAt)renderHome();
@@ -1232,11 +1232,48 @@ function scopedSaveChanges(b){
   return {patch:{batchId:b.id,fields,items:items.filter(i=>old.items.get(i.itemId)!==JSON.stringify(i))}};
 }
 async function saveFingerprint(payload){const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(payload)));return Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');}
+async function savedTextHash(value){const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value));return Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');}
+async function patchBaseProof(patch){
+ const old=app.savedBatches?.get(patch.batchId);if(!old)return null;
+ const pairs=await Promise.all(patch.items.map(async i=>[i.itemId,await savedTextHash(old.items.get(i.itemId)||'')]));
+ return {contract:1,fieldsHash:await savedTextHash(JSON.stringify(old.fields)),itemHashes:Object.fromEntries(pairs)};
+}
+async function refreshRebasedBatch(payload){
+ app.forceManifestRefresh=true;
+ for(const b of app.batches)if(b._lazy){delete b._overview;delete b._overviewError;}
+ const id=payload.patch?.batchId||payload.batch?.id;if(!id)return;
+ try{
+  const data=await readCompleteWorkbench(id),fresh=data.batches[0],current=batch(id),old=app.savedBatches?.get(id);
+  if(!fresh||!current||!old)return;
+  const {items:currentItems,...fields}=current,{items:freshItems,...freshFields}=fresh;
+  if(JSON.stringify(fields)===JSON.stringify(old.fields)){Object.assign(current,freshFields);old.fields=JSON.parse(JSON.stringify(freshFields));}
+  const byId=new Map(currentItems.map(i=>[i.itemId,i])),seen=new Set();
+  for(const row of freshItems){
+   if(row.dataRevision==null&&row.auditRevision==null&&row.copyRevision==null)row.legacyUnversioned=true;row.dataRevision=row.dataRevision||0;
+   seen.add(row.itemId);const local=byId.get(row.itemId);
+   if(!local){current.items.push(row);old.items.set(row.itemId,JSON.stringify(row));}
+   else if(JSON.stringify(local)===old.items.get(row.itemId)){for(const k of Object.keys(local))delete local[k];Object.assign(local,row);old.items.set(row.itemId,JSON.stringify(row));}
+  }
+  current.items=current.items.filter(i=>seen.has(i.itemId)||JSON.stringify(i)!==old.items.get(i.itemId));
+  app.serverVersion=data.version;app.lastIdleReadAt=Date.now();
+ }catch{app.nextReadRetryAt=0;toast('本次保存已确认；其他云端更新将在空闲时继续核对');}
+}
+function finishRecoveredHumanDecision(pending){
+ if(!pending||detailDirty||!$('detailDialog').open)return;
+ if($('decisionDialog').open)$('decisionDialog').close();
+ if($('humanBanDialog').open)$('humanBanDialog').close();
+ const b=batch(pending.batchId);if(!b)return;
+ if(!pending.advance){const row=itemOf(b.id,pending.item.itemId);if(row)openDetail(row.itemId,{preserveNavigation:true});return;}
+ const candidates=(pending.navigationIds||[]).slice((pending.navigationIndex??-1)+1),filter=pending.navigationFilter||'all';
+ const next=candidates.map(id=>itemOf(b.id,id)).find(row=>row&&detailMatches(row,b,filter)&&(filter!=='all'||['待人工','系统异常'].includes(itemStatus(row,b)[0])));
+ if(next)openDetail(next.itemId,{preserveNavigation:true});else{$('detailDialog').close();render();toast('当前筛选范围已处理完毕');}
+}
+
 async function recoverSaveReceipt(payload,{retry=true}={}){
   const read=()=>api('/api/data_receipt?operation_id='+encodeURIComponent(payload.operationId));
   const inspect=r=>{
     if(r.found&&r.payload_hash===payload.payloadHash)return r;
-    if(r.found||r.current_version!==payload.version){const e=new Error('云端记录已变化，已停止自动恢复，请刷新核对');e.status=409;throw e;}
+    if(r.found||r.current_version!==payload.version&&payload.patch?.base?.contract!==1){const e=new Error('云端记录已变化，已停止自动恢复，请刷新核对');e.status=409;throw e;}
     return null;
   };
   const first=await read(),confirmed=inspect(first);if(confirmed)return confirmed;
@@ -1281,6 +1318,7 @@ function saveData(activeBatch,{create=false,draftItem=null}={}) {
           :{batches:draftItem?app.batches.map(b=>b.id===scopedBatch.id?scopedBatch:b):app.batches};
         if(receipted&&changes.patch&&!changes.patch.items.length
           &&JSON.stringify(changes.patch.fields)===JSON.stringify(app.savedBatches?.get(activeBatch.id)?.fields))return true;
+        if(changes.patch)changes.patch.base=await patchBaseProof(changes.patch);
         const payload=JSON.parse(JSON.stringify({version:app.serverVersion,...changes}));
         if(receipted){const fingerprint=await saveFingerprint(payload);Object.assign(payload,{operationId:uid(),payloadHash:fingerprint});}
         app.pendingSave=payload;
@@ -1305,8 +1343,9 @@ function saveData(activeBatch,{create=false,draftItem=null}={}) {
         }
         rememberSavedPayload(payload);
         app.pendingSave=null;
-        if(d.current_version!=null&&d.current_version!==d.version){const e=new Error('保存已完成，但其他页面又修改了记录，请刷新核对');e.status=409;throw e;}
-        app.serverVersion=d.version;app.lastWrite=Date.now();app.readAt=now();app.stopping=false;readConnectionSucceeded();renderConnectionState();return true;
+        const cloudUpdated=d.current_version!=null&&d.current_version!==d.version;
+        app.serverVersion=d.current_version??d.version;
+        if(d.rebased||cloudUpdated)await refreshRebasedBatch(payload);app.lastWrite=Date.now();app.readAt=now();app.stopping=false;readConnectionSucceeded();renderConnectionState();return true;
       };
       if(app.processing)return await persist();
       if(!navigator.locks)throw new Error('当前浏览器无法保护写入，请使用新版Chrome');
@@ -1590,7 +1629,7 @@ function collectionSummary(b){
     +(a.note?' · '+a.note:'');
 }
 async function syncIdleCollection(){
-  if(navigator.onLine===false||app.processing||app.starting||app.saving||app.fetching||app.detailBusy||app.adminBusy||app.stopping||app.pendingSave||detailDirty||document.querySelector('dialog[open]'))return;
+  if(navigator.onLine===false||app.processing||app.starting||app.saving||app.fetching||app.detailBusy||app.adminBusy||app.stopping||app.pendingSave||detailDirty||(document.querySelector('dialog[open]')&&!app.pendingSave))return;
   const b=app.batches.find(b=>b.runStatus!=='paused'&&b.collection?.remoteId
     &&(b.collection.needsResultSync||b.items.some(i=>i.collectStatus==='sync_error'&&canResyncCollection(b,i)))
     &&(b.collection.syncAttempts||0)<5&&(b.collection.nextSyncAt||0)<=Date.now());
@@ -2619,7 +2658,7 @@ async function saveHumanDecision(b,i,decision,{advance=false,note='',evidence=''
      else{$('detailDialog').close();render();toast('当前筛选范围已处理完毕');}
    }else{app.detailBusy=false;openDetail(i.itemId,{preserveNavigation:true});}
  }catch(error){
-   if(!app.pendingSave)delete app.pendingHumanDecision;   detailDirty=true;throw error;
+   if(!app.pendingSave)delete app.pendingHumanDecision;detailDirty=!app.pendingSave;throw error;
  }finally{
    app.detailBusy=false;for(const id of ['decisionChoice','decisionNote','decisionEvidence','manualBanConfirmed','manualBanNote'])$(id).disabled=false;
    render();const current=itemOf(app.currentBatchId,app.detailItemId);if(current&&$('detailDialog').open)renderDetailFooter(current);
@@ -3056,14 +3095,15 @@ function initBatchAdmin(){
 async function recoverInterruptedSave(){
   const resume=app.resumeAfterSave;
   if(!resume||navigator.onLine===false||app.recoveringSave||app.processing||app.starting
-    ||app.saving||app.detailBusy||app.adminBusy||app.fetching||detailDirty||document.querySelector('dialog[open]'))return;
+    ||app.saving||app.detailBusy||app.adminBusy||app.fetching||detailDirty||(document.querySelector('dialog[open]')&&!app.pendingSave))return;
   if((app.nextRecoveryAt||0)>Date.now())return;
   app.recoveringSave=true;
   try{
-    const pending=app.pendingSave;
+    const pending=app.pendingSave,human=app.pendingHumanDecision;
     await fetchData({automatic:true});
     if(app.stopping||app.pendingSave)return;
     app.resumeAfterSave=null;app.nextRecoveryAt=0;app.recoveryFailures=0;
+    if(human)finishRecoveredHumanDecision(human);
     if(pending){
       // A lost save response pauses the local runner after taking its snapshot.
       // Ignore only that known transient pause; all product/task fields must still match.
@@ -3150,7 +3190,7 @@ async function init() {
 }
 async function checkBackend(){
   if(app.backendCompatible)return true;
-  try{const info=await api('/api/workbench_info',{timeout:10000});if(info.lazy_contract!==1||info.audit_max_calls!==3||info.build!==BUILD||info.audit_contract!==2||info.audit_protocol!==3||info.audit_completion_contract!==2||!(info.audit_model_protocol>=25)||info.audit_model!=='glm-4-flash'||info.source_screening_contract!==1||info.prohibition_gate_contract!==1||info.manual_prohibition_contract!==2||info.prohibition_review_version!==PROHIBITION_REVIEW_VERSION||info.data_contract!==2||info.seller_policy_version!==SELLER_POLICY_VERSION)throw new Error('版本不对应');app.backendCompatible=true;return true;}
+  try{const info=await api('/api/workbench_info',{timeout:10000});if(info.save_rebase_contract!==1||info.lazy_contract!==1||info.audit_max_calls!==3||info.build!==BUILD||info.audit_contract!==2||info.audit_protocol!==3||info.audit_completion_contract!==2||!(info.audit_model_protocol>=25)||info.audit_model!=='glm-4-flash'||info.source_screening_contract!==1||info.prohibition_gate_contract!==1||info.manual_prohibition_contract!==2||info.prohibition_review_version!==PROHIBITION_REVIEW_VERSION||info.data_contract!==2||info.seller_policy_version!==SELLER_POLICY_VERSION)throw new Error('版本不对应');app.backendCompatible=true;return true;}
   catch(error){toast(error.code==='request_timeout'||error.code==='connection_lost'
     ?'暂时无法连接审核后台，请稍后重试。':'审核后台版本未配套，请同时部署本次 worker.js 和 index.html。旧数据和人工结论仍保留，请部署配套文件后继续。');return false;}
 }
